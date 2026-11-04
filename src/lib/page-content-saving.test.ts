@@ -6,6 +6,7 @@ const DELAY = 1000;
 
 type Save = {
     content: PageContent;
+    isRunning: boolean;
     resolve: () => void;
     reject: () => void;
 };
@@ -21,17 +22,21 @@ function fakeSave(content: PageContent) {
     running++;
     maxRunning = Math.max(maxRunning, running);
     return new Promise<void>((resolve, reject) => {
-        saves.push({
+        const save: Save = {
             content,
+            isRunning: true,
             resolve: () => {
+                save.isRunning = false;
                 running--;
                 resolve();
             },
             reject: () => {
+                save.isRunning = false;
                 running--;
                 reject(new Error('Save failed'));
             },
-        });
+        };
+        saves.push(save);
     });
 }
 
@@ -104,6 +109,63 @@ describe('save', () => {
         await wait(0);
         expect(contents()).toEqual([text('a'), text('abc')]);
         expect(maxRunning).toBe(1);
+    });
+});
+
+describe('save timing', () => {
+    it('saves once, with the latest Contenu, after changes close together', async () => {
+        const page = openPage();
+
+        page.change(text('a'));
+        await wait(DELAY - 1);
+        page.change(text('ab'));
+        await wait(DELAY - 1);
+        page.change(text('abc'));
+        await wait(DELAY - 1);
+        expect(saves).toEqual([]);
+        await wait(1);
+        await wait(DELAY * 10);
+
+        expect(contents()).toEqual([text('abc')]);
+    });
+
+    it('saves again after a later change', async () => {
+        const page = openPage();
+
+        page.change(text('a'));
+        await wait(DELAY);
+        saves[0].resolve();
+        page.change(text('ab'));
+        await wait(DELAY);
+
+        expect(contents()).toEqual([text('a'), text('ab')]);
+    });
+
+    it('saves nothing without a change, even on leave', async () => {
+        const page = openPage();
+
+        page.leave();
+        await wait(DELAY * 10);
+
+        expect(saves).toEqual([]);
+    });
+
+    it('never runs two saves at once, however the changes and the saves interleave', async () => {
+        const page = openPage();
+
+        for (let i = 0; i < 20; i++) {
+            page.change(text(`v${i}`));
+            await wait((i % 3) * DELAY);
+            if (i % 2) saves.find((save) => save.isRunning)?.resolve();
+        }
+        let save: Save | undefined;
+        while ((save = saves.find((save) => save.isRunning))) {
+            save.resolve();
+            await wait(DELAY * 2);
+        }
+
+        expect(maxRunning).toBe(1);
+        expect(contents().at(-1)).toEqual(text('v19'));
     });
 });
 
@@ -238,6 +300,27 @@ describe('failure', () => {
     });
 });
 
+describe('failure of a left Page', () => {
+    it('is forgotten once a later save succeeds', async () => {
+        const first = openPage();
+        first.change(text('typed'));
+        first.leave();
+        saves[0].reject();
+        await wait(0);
+
+        const second = openPage(text('from server'));
+        second.change(text('typed more'));
+        await wait(DELAY);
+        saves[1].resolve();
+        await wait(0);
+
+        expect(second.hasFailed()).toBe(false);
+        expect(openPage(text('from server')).content).toEqual(
+            text('from server'),
+        );
+    });
+});
+
 describe('separate Pages', () => {
     it('never share their Contenu or their failure', async () => {
         const one = openPage(text('one'), 'one');
@@ -287,6 +370,23 @@ describe('tab close', () => {
         page.leave();
 
         expect(closeTab().warns).toBe(true);
+    });
+
+    it('counts the unsaved Contenu of several Pages left', async () => {
+        const one = openPage(text('one'), 'one');
+        const two = openPage(text('two'), 'two');
+        one.change(text('a'));
+        two.change(text('b'));
+        one.leave();
+        two.leave();
+
+        expect(closeTab().warns).toBe(true);
+        saves[0].resolve();
+        await wait(0);
+        expect(closeTab().warns).toBe(true);
+        saves[1].resolve();
+        await wait(0);
+        expect(closeTab().warns).toBe(false);
     });
 
     it('listens to nothing before a change', () => {
