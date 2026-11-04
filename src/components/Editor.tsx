@@ -6,7 +6,7 @@ import { BlockNoteView } from "@blocknote/mantine";
 import "@blocknote/mantine/style.css";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { PageContent } from "@/lib/pages";
-import { leavePage, pageSaveScheduler } from "@/lib/save-scheduler-registry";
+import { openPageContent } from "@/lib/page-content-saving";
 
 export default function Editor({
     pageId,
@@ -17,9 +17,10 @@ export default function Editor({
     initialContent: PageContent;
     saveAction: (content: PageContent) => Promise<void>;
 }) {
-    const [scheduler] = useState(() => pageSaveScheduler(pageId, saveAction));
-    // A Page left before its save ended starts from the latest Contenu typed
-    const content = scheduler.latest() ?? initialContent;
+    const [pageContent] = useState(() =>
+        openPageContent(pageId, saveAction, initialContent),
+    );
+    const { content } = pageContent;
     // An empty Contenu starts an empty editor, which BlockNote can't be given as initial content.
     // The Page title is shown above the editor, not repeated in it.
     const editor = useCreateBlockNote({
@@ -29,11 +30,11 @@ export default function Editor({
 
     // Nothing is shown while saves succeed. The text typed stays in the editor after a failure.
     const hasFailed = useSyncExternalStore(
-        scheduler.subscribe,
-        scheduler.hasFailed,
+        pageContent.subscribe,
+        pageContent.hasFailed,
     );
 
-    useEffect(() => () => leavePage(pageId, scheduler), [pageId, scheduler]);
+    useEffect(() => () => pageContent.leave(), [pageContent]);
 
     return (
         <>
@@ -43,7 +44,7 @@ export default function Editor({
             </p>
             <BlockNoteView
                 editor={editor}
-                onChange={() => scheduler.change(editor.document)}
+                onChange={() => pageContent.change(editor.document)}
                 theme={{
                     borderRadius: 0,
                     colors: {
